@@ -1,0 +1,168 @@
+@import "tailwindcss";
+
+:root {
+  --background: #ffffff;
+  --foreground: #1c2233;
+}
+
+@theme inline {
+  --font-sans: var(--font-poppins), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+
+  --color-brand-50: #f1fbf5;
+  --color-brand-100: #dcf6e7;
+  --color-brand-200: #b6ecce;
+  --color-brand-300: #7ddba8;
+  --color-brand-400: #3cc67a;
+  --color-brand-500: #14a858;
+  --color-brand-600: #12964e;
+  --color-brand-700: #0e7a40;
+  --color-brand-800: #0c6234;
+  --color-brand-900: #0a4c28;
+  --color-brand-950: #052816;
+
+  --color-ink-50: #f6f8fb;
+  --color-ink-100: #eaeff5;
+  --color-ink-200: #d3dce8;
+  --color-ink-300: #aebccf;
+  --color-ink-400: #8195b2;
+  --color-ink-500: #607498;
+  --color-ink-600: #4a5b7c;
+  --color-ink-700: #3d4a64;
+  --color-ink-800: #2e394d;
+  --color-ink-900: #1c2233;
+  --color-ink-950: #0f1322;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+.bg-grid {
+  background-image:
+    linear-gradient(90deg, #0f13220a 1px, #0000 1px),
+    linear-gradient(#0f13220a 1px, #0000 1px);
+  background-size: 56px 56px;
+}
+
+.bg-radial-fade {
+  background:
+    radial-gradient(60% 50% at 50% 0%, #14a8582e 0%, #14a85800 70%),
+    radial-gradient(40% 30% at 80% 20%, #3cc67a26 0%, #3cc67a00 70%);
+}
+
+@keyframes marquee-rtl {
+  0% {
+    transform: translate(0);
+  }
+  to {
+    transform: translate(-50%);
+  }
+}
+
+.marquee-track {
+  display: flex;
+  width: max-content;
+  flex-wrap: nowrap;
+  animation: 30s linear infinite marquee-rtl;
+  will-change: transform;
+}
+
+.marquee-mask {
+  -webkit-mask-image: linear-gradient(90deg, #0000, #000 8% 92%, #0000);
+  mask-image: linear-gradient(90deg, #0000, #000 8% 92%, #0000);
+}
+
+/* Hero flow: a dot travelling down each connector. */
+@keyframes flow-down {
+  0% {
+    transform: translate(-50%, 0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, 46px);
+    opacity: 0;
+  }
+}
+
+.flow-dot {
+  animation: flow-down 1.8s ease-in-out infinite;
+}
+
+/* Hero: money flowing along the lines. */
+@keyframes flow-line {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+
+.flow-line {
+  stroke-dasharray: 6 14;
+  animation: flow-line 1.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flow-line {
+    animation: none;
+  }
+
+
+  .flow-dot {
+    animation: none;
+    top: 50%;
+    transform: translate(-50%, -50%);
+  }
+}
+
+/* Dashboard preview: the green stage, the floating cards and a soft fade between pages. */
+.dash-stage-grid {
+  background-image:
+    linear-gradient(90deg, #ffffff0d 1px, #0000 1px),
+    linear-gradient(#ffffff0d 1px, #0000 1px);
+  background-size: 48px 48px;
+  -webkit-mask-image: radial-gradient(70% 60% at 50% 30%, #000, #0000);
+  mask-image: radial-gradient(70% 60% at 50% 30%, #000, #0000);
+}
+
+@keyframes dash-float {
+  50% {
+    transform: translateY(-8px);
+  }
+}
+
+.dash-float {
+  animation: dash-float 6s ease-in-out infinite;
+}
+
+@keyframes dash-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.dash-view {
+  animation: dash-view-in 0.3s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dash-float,
+  .dash-view {
+    animation: none;
+  }
+}

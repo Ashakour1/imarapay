@@ -1,0 +1,1072 @@
+// ImaraPay database schema — Step 1: the people
+//
+//   users           ImaraPay staff who use the admin console
+//   merchants       businesses that take payments through ImaraPay
+//   merchant_users  people who sign in to a business's dashboard
+//
+// Naming: models are PascalCase and fields camelCase in code; tables and
+// columns are snake_case in Postgres (@@map / @map).
+
+generator client {
+  provider        = "prisma-client"
+  output          = "../generated/prisma"
+  previewFeatures = ["partialIndexes"]
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+/// User role
+/// What a staff member can do in the admin console.
+enum UserRole {
+  super_admin // everything, including managing staff
+  compliance // reviews and approves businesses
+  finance // fees, payouts, reconciliation
+  support // reads data, helps businesses
+
+  @@map("user_role")
+}
+
+/// User status
+/// Whether a staff member can use the admin console.
+enum UserStatus {
+  active // can sign in
+  suspended // blocked for now, can be turned back on
+  deleted // removed; the row is kept so the audit history still shows who did what
+
+  @@map("user_status")
+}
+
+/// Merchant role
+/// What a person can do in a business's dashboard.
+enum MerchantRole {
+  owner // the person who signed the business up; one per business
+  admin // everything except removing the owner
+  developer // API keys and webhooks
+  viewer // can only look
+
+  @@map("merchant_role")
+}
+
+/// Merchant user status
+/// Whether a person can use a business's dashboard.
+enum MerchantUserStatus {
+  active // can sign in
+  suspended // blocked for now, can be turned back on
+  deleted // removed from the team; the row is kept for history
+
+  @@map("merchant_user_status")
+}
+
+/// Business type
+/// The legal form of a business.
+enum BusinessType {
+  sole_trader
+  company
+  ngo
+
+  @@map("business_type")
+}
+
+/// Merchant status
+/// Whether a business can take payments.
+enum MerchantStatus {
+  pending // signed up, not approved yet
+  active // can take payments
+  suspended // stopped by staff
+  closed // no longer using ImaraPay
+
+  @@map("merchant_status")
+}
+
+/// KYB status
+/// Where a business is in verification.
+enum KybStatus {
+  not_started
+  submitted
+  approved
+  rejected
+
+  @@map("kyb_status")
+}
+
+// ───────────────────────────── Tables ─────────────────────────────
+
+/// Users
+/// ImaraPay staff who sign in to the admin console.
+model User {
+  id             String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  fullName       String     @map("full_name")
+  email          String     @unique // saved lowercase
+  passwordHash   String     @map("password_hash") // never the real password
+  role           UserRole   @default(support)
+  sessionVersion Int        @default(1) @map("session_version") // +1 signs out every device
+  lastLoginAt    DateTime?  @map("last_login_at") @db.Timestamptz(6)
+  status         UserStatus @default(active) // only active users can sign in
+  createdAt      DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  documentsReviewed KybDocument[] // KYB files this staff member reviewed
+  payoutsVerified   PayoutAccount[] // payout accounts this staff member verified
+  providerAccounts  ProviderAccount[] // operator credentials this staff member changed
+  commissionsAdded  ProviderCommission[] // operator rates this staff member entered
+  limitsSet         MerchantLimit[] // merchant limits this staff member set
+  reconRunsOpened   ReconRun[]      @relation("ReconOpenedBy") // reconciliations this staff member started
+  reconRunsClosed   ReconRun[]      @relation("ReconClosedBy") // reconciliations this staff member closed
+  reconItemsChecked ReconItem[] // payments this staff member ticked off
+  messagesAssigned  ContactMessage[] // website messages this staff member is handling
+  payoutsReviewed   Payout[] // payouts this staff member marked paid or rejected
+
+  @@index([status])
+  @@map("users")
+}
+
+/// Merchants
+/// Businesses that take payments through ImaraPay.
+model Merchant {
+  id             String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  legalName      String         @map("legal_name") // name on the registration certificate
+  tradingName    String?        @map("trading_name") // name customers see
+  country        String         @db.Char(2) // "SO", "KE"…
+  businessType   BusinessType   @map("business_type")
+  registrationNo String?        @map("registration_no")
+  website        String?
+  status         MerchantStatus @default(pending)
+  kybStatus      KybStatus      @default(not_started) @map("kyb_status")
+  kybNote        String?        @map("kyb_note") // reason shown if rejected
+  kybReviewedAt  DateTime?      @map("kyb_reviewed_at") @db.Timestamptz(6)
+  tierCode       String         @default("starter") @map("tier_code") // the plan: starter, business, enterprise…
+  integrations   String[]       @default(["api", "hosted_checkout", "payment_links"]) // integration options ImaraPay gave it: "api", "hosted_checkout", "payment_links"
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tier             Tier              @relation(fields: [tierCode], references: [code], onDelete: Restrict)
+  owner            MerchantOwner? // the person responsible for this business
+  users            MerchantUser[] // the people who sign in to this business
+  apiKeys          ApiKey[]
+  documents        KybDocument[]
+  payoutAccounts   PayoutAccount[]
+  payouts          Payout[] // money sent out of the balance
+  emails           EmailOutbox[]
+  feeRules         FeeRule[] // custom prices for this business
+  limits           MerchantLimit[] // caps for this business
+  checkoutSessions CheckoutSession[]
+  customers        Customer[]
+  transactions     Transaction[]
+  idempotencyKeys  IdempotencyKey[]
+  webhookEndpoints WebhookEndpoint[]
+  refunds          Refund[]
+  adjustments      BalanceAdjustment[]
+
+  @@index([status, createdAt(sort: Desc)])
+  @@map("merchants")
+}
+
+/// What kind of identity document the merchant owner provided.
+enum OwnerIdType {
+  national_id
+  passport
+
+  @@map("owner_id_type")
+}
+
+/// Merchant owners
+/// The person responsible for a business. This is ImaraPay's record of that merchant.
+/// It is separate from merchant_users, which only holds the people who can sign in.
+model MerchantOwner {
+  id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  merchantId  String       @unique @map("merchant_id") @db.Uuid
+  fullName    String       @map("full_name")
+  email       String
+  phone       String?
+  idType      OwnerIdType? @map("id_type")
+  idNumber    String?      @map("id_number")
+  idFileKey   String?      @map("id_file_key") // the ID image, kept with the other private uploads
+  idFileName  String?      @map("id_file_name")
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@map("merchant_owners")
+}
+
+/// Merchant users
+/// People who sign in to a business's dashboard. Each business has one owner.
+model MerchantUser {
+  id              String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  merchantId      String             @map("merchant_id") @db.Uuid
+  fullName        String             @map("full_name")
+  email           String             @unique // saved lowercase; one business per email
+  phone           String?
+  passwordHash    String?            @map("password_hash") // null until an invite is accepted
+  role            MerchantRole       @default(viewer)
+  twoFactorSecret String?            @map("two_factor_secret")
+  emailVerifiedAt DateTime?          @map("email_verified_at") @db.Timestamptz(6) // null until they click the link we email
+  sessionVersion  Int                @default(1) @map("session_version")
+  lastLoginAt     DateTime?          @map("last_login_at") @db.Timestamptz(6)
+  status          MerchantUserStatus @default(active) // only active people can sign in
+  createdAt       DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  merchant    Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  apiKeysMade ApiKey[] // keys this person created
+
+  @@unique([merchantId], map: "merchant_users_one_owner", where: raw("(role = 'owner'::merchant_role)"))
+  @@index([merchantId, status])
+  @@map("merchant_users")
+}
+
+// ───────────────────── Step 2: access ─────────────────────
+
+/// Mode
+/// Test or live. Keeps test data apart from real money.
+enum Mode {
+  test
+  live
+
+  @@map("mode")
+}
+
+/// Auth user type
+/// Whether a one-time link belongs to a staff user or a merchant user.
+enum AuthUserType {
+  user
+  merchant_user
+
+  @@map("auth_user_type")
+}
+
+/// Auth token purpose
+/// What a one-time link is for.
+enum AuthTokenPurpose {
+  password_reset
+  invite
+  verify_email
+
+  @@map("auth_token_purpose")
+}
+
+/// Actor type
+/// Who did an action in the audit log.
+enum ActorType {
+  user // ImaraPay staff
+  merchant_user
+  api_key
+  system
+
+  @@map("actor_type")
+}
+
+/// Email status
+/// Queued, sent, only logged (no mail server set up) or failed.
+enum EmailStatus {
+  pending
+  sent
+  logged
+  failed
+
+  @@map("email_status")
+}
+
+/// Auth tokens
+/// One-time links for password resets and invites. Only a hash of the token is saved.
+model AuthToken {
+  id        String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tokenHash String           @unique @map("token_hash") @db.Char(64)
+  userType  AuthUserType     @map("user_type")
+  userId    String           @map("user_id") @db.Uuid
+  purpose   AuthTokenPurpose
+  expiresAt DateTime         @map("expires_at") @db.Timestamptz(6)
+  usedAt    DateTime?        @map("used_at") @db.Timestamptz(6) // set once used: a link works only once
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([userType, userId])
+  @@map("auth_tokens")
+}
+
+/// Email outbox
+/// Every email the platform sends: invites, password resets, verification results.
+model EmailOutbox {
+  id         String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  toEmail    String      @map("to_email")
+  subject    String
+  template   String // "invite", "password_reset", "kyb_approved"…
+  html       String
+  textBody   String      @map("text_body")
+  merchantId String?     @map("merchant_id") @db.Uuid
+  status     EmailStatus @default(pending)
+  attempts   Int         @default(0)
+  error      String?
+  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  sentAt     DateTime?   @map("sent_at") @db.Timestamptz(6)
+
+  merchant Merchant? @relation(fields: [merchantId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)])
+  @@map("email_outbox")
+}
+
+/// API keys
+/// Secret keys a business uses to call the API. Only a hash of the key is saved.
+model ApiKey {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  merchantId String    @map("merchant_id") @db.Uuid
+  name       String    @default("Default key")
+  mode       Mode
+  prefix     String // the first characters, shown in the dashboard: "sk_test_ab12"
+  keyHash    String    @unique @map("key_hash") @db.Char(64)
+  createdBy  String?   @map("created_by") @db.Uuid
+  lastUsedAt DateTime? @map("last_used_at") @db.Timestamptz(6)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(6) // set = the key no longer works
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  merchant         Merchant          @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  creator          MerchantUser?     @relation(fields: [createdBy], references: [id], onDelete: SetNull)
+  checkoutSessions CheckoutSession[]
+  transactions     Transaction[]
+
+  @@index([merchantId])
+  @@map("api_keys")
+}
+
+/// Audit log
+/// A record of every important action and who did it. Rows are never changed or deleted.
+model AuditLog {
+  id         BigInt    @id @default(autoincrement())
+  actorType  ActorType @map("actor_type")
+  actorId    String?   @map("actor_id")
+  actorName  String?   @map("actor_name") // kept even if the person is later deleted
+  action     String // e.g. "merchant.approved"
+  merchantId String?   @map("merchant_id") @db.Uuid
+  target     String? // what was acted on, e.g. a document or key id
+  details    Json      @default("{}") // e.g. { "note": "..." }
+  ip         String?
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([createdAt(sort: Desc)])
+  @@index([merchantId, createdAt(sort: Desc)])
+  @@map("audit_log")
+}
+
+// ───────────────────── Step 3: verification and payouts ─────────────────────
+
+/// KYB document type
+/// The kind of verification file.
+enum KybDocType {
+  registration_cert
+  director_id
+  proof_of_address
+  tax_cert
+
+  @@map("kyb_doc_type")
+}
+
+/// KYB document status
+/// The review result for one file.
+enum KybDocStatus {
+  pending
+  approved
+  rejected
+
+  @@map("kyb_doc_status")
+}
+
+/// Payout account type
+/// Bank account or mobile wallet.
+enum PayoutAccountType {
+  bank
+  mobile_wallet
+
+  @@map("payout_account_type")
+}
+
+/// KYB documents
+/// Business verification files such as the licence and owner ID, with the review result.
+model KybDocument {
+  id         String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  merchantId String       @map("merchant_id") @db.Uuid
+  type       KybDocType
+  fileKey    String       @map("file_key") // where the file is stored in the uploads folder
+  fileName   String       @map("file_name") // the name it was uploaded with
+  mimeType   String       @map("mime_type")
+  sizeBytes  Int          @map("size_bytes")
+  sha256     String       @db.Char(64) // fingerprint: proves the file wasn't changed
+  status     KybDocStatus @default(pending)
+  reviewedBy String?      @map("reviewed_by") @db.Uuid
+  reviewNote String?      @map("review_note") // shown to the business if rejected
+  reviewedAt DateTime?    @map("reviewed_at") @db.Timestamptz(6)
+  createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  reviewer User?    @relation(fields: [reviewedBy], references: [id], onDelete: SetNull)
+
+  @@index([merchantId, type])
+  @@map("kyb_documents")
+}
+
+/// Payout accounts
+/// Bank or mobile money accounts where a business gets paid. One default per currency.
+model PayoutAccount {
+  id             String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  merchantId     String            @map("merchant_id") @db.Uuid
+  type           PayoutAccountType
+  currency       String            @db.Char(3)
+  accountName    String            @map("account_name")
+  bankName       String?           @map("bank_name") // bank accounts only
+  accountNumber  String            @map("account_number") // bank account number or wallet phone
+  accountLast4   String            @map("account_last4") @db.Char(4) // shown in lists
+  walletProvider String?           @map("wallet_provider") // mobile wallets only: "evc_plus", "zaad"…
+  isDefault      Boolean           @default(false) @map("is_default")
+  verifiedBy     String?           @map("verified_by") @db.Uuid
+  verifiedAt     DateTime?         @map("verified_at") @db.Timestamptz(6) // set by finance
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  verifier User?    @relation(fields: [verifiedBy], references: [id], onDelete: SetNull)
+  payouts  Payout[]
+
+  @@unique([merchantId, currency], map: "payout_accounts_one_default", where: raw("is_default"))
+  @@index([merchantId])
+  @@map("payout_accounts")
+}
+
+/// Payout status
+/// requested → paid, or requested → rejected (the money goes back to the balance).
+enum PayoutStatus {
+  requested // waiting for finance to send it
+  paid // finance sent it
+  rejected // finance refused it; it no longer counts against the balance
+
+  @@map("payout_status")
+}
+
+/// Payouts
+/// A business asks for money from its balance; finance sends it to the payout account and marks it paid.
+model Payout {
+  id              String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  merchantId      String       @map("merchant_id") @db.Uuid
+  mode            Mode
+  currency        String       @db.Char(3)
+  amount          BigInt // in cents
+  payoutAccountId String?      @map("payout_account_id") @db.Uuid
+  accountLabel    String       @map("account_label") // where it goes, kept even if the account is deleted, e.g. "EVC Plus ••1234 · Shop Ltd"
+  status          PayoutStatus @default(requested)
+  requestedBy     String?      @map("requested_by") @db.Uuid // the merchant user who asked
+  reference       String? // the transfer reference from the bank or wallet, when paid
+  note            String? // the reason, when rejected
+  reviewedBy      String?      @map("reviewed_by") @db.Uuid
+  reviewedAt      DateTime?    @map("reviewed_at") @db.Timestamptz(6)
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  merchant      Merchant       @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  payoutAccount PayoutAccount? @relation(fields: [payoutAccountId], references: [id], onDelete: SetNull)
+  reviewer      User?          @relation(fields: [reviewedBy], references: [id], onDelete: SetNull)
+
+  @@index([merchantId, mode, createdAt(sort: Desc)])
+  @@index([status, createdAt])
+  @@map("payouts")
+}
+
+// ───────────────────── Step 4: gateways and pricing ─────────────────────
+
+/// Provider type
+/// Mobile money, card or bank.
+enum ProviderType {
+  mobile_money
+  card
+
+  @@map("provider_type")
+}
+
+/// Provider status
+/// Whether a provider is working, under maintenance or turned off.
+enum ProviderStatus {
+  active // taking payments
+  maintenance // new payments refused with a clear message
+  disabled // hidden from merchants and the API
+
+  @@map("provider_status")
+}
+
+/// Providers
+/// The payment methods ImaraPay offers: EVC Plus, Zaad, Sahal, M-Pesa, cards…
+model Provider {
+  code        String         @id // used in the API as "method", e.g. "evc_plus". Never changes.
+  name        String // "EVC Plus"
+  operator    String // the company behind it, "Hormuud Telecom"
+  country     String         @db.Char(2)
+  type        ProviderType
+  currencies  String[] // e.g. ["USD"]
+  status      ProviderStatus @default(active)
+  testEnabled Boolean        @default(true) @map("test_enabled") // usable with test keys
+  liveEnabled Boolean        @default(false) @map("live_enabled") // usable with live keys
+  minAmount   BigInt         @default(1) @map("min_amount") // smallest payment, in cents
+  maxAmount   BigInt?        @map("max_amount") // largest payment; null = no limit
+  logo        String? // a file in the panel's public folder, e.g. /logos/evcplus.webp
+  sort        Int            @default(0) // display order
+  connector   String         @default("sandbox") // who ImaraPay calls for it: "sandbox", "waafipay"… (server/gateways/)
+  imarapayFeeEnabled Boolean @default(true) @map("imarapay_fee_enabled") // off = businesses pay only the gateway fee
+  notes       String?
+  createdAt   DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  accounts     ProviderAccount[]
+  commissions  ProviderCommission[]
+  feeRules     FeeRule[]
+  transactions Transaction[]
+  reconRuns    ReconRun[]
+
+  @@map("providers")
+}
+
+/// Provider accounts
+/// ImaraPay's own account with each provider, one per mode. Secrets are encrypted.
+model ProviderAccount {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  providerCode   String   @map("provider_code")
+  mode           Mode
+  merchantCode   String?  @map("merchant_code") // our paybill / short code / merchant ID with them
+  credentialsEnc String?  @map("credentials_enc") // the API secrets, encrypted (AES-256-GCM)
+  credentialKeys String[] @default([]) @map("credential_keys") // just the names, e.g. ["api_key"], to show what's set
+  updatedBy      String?  @map("updated_by") @db.Uuid
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  provider Provider @relation(fields: [providerCode], references: [code], onDelete: Cascade)
+  editor   User?    @relation(fields: [updatedBy], references: [id], onDelete: SetNull)
+
+  @@unique([providerCode, mode])
+  @@map("provider_accounts")
+}
+
+/// Provider commissions
+/// What each provider charges ImaraPay. Never edited: a new row takes over from its start date.
+model ProviderCommission {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  providerCode String   @map("provider_code")
+  currency     String?  @db.Char(3) // null = every currency
+  percentBps   Int      @map("percent_bps") // basis points: 100 = 1%
+  fixedAmount  BigInt   @default(0) @map("fixed_amount") // per payment, in cents
+  minAmount    BigInt   @default(0) @map("min_amount") // smallest commission per payment
+  maxAmount    BigInt?  @map("max_amount") // largest commission per payment; null = no cap
+  validFrom    DateTime @default(now()) @map("valid_from") @db.Timestamptz(6) // when this rate starts
+  note         String?
+  createdBy    String?  @map("created_by") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  provider Provider @relation(fields: [providerCode], references: [code], onDelete: Cascade)
+  creator  User?    @relation(fields: [createdBy], references: [id], onDelete: SetNull)
+
+  @@index([providerCode, validFrom(sort: Desc)])
+  @@map("provider_commissions")
+}
+
+/// Tiers
+/// The plans a business can be on, like Starter, Business and Enterprise. Staff can add or change them.
+model Tier {
+  code              String   @id // "starter"
+  name              String // "Starter"
+  description       String?
+  maxPerTransaction BigInt?  @map("max_per_transaction") // default cap per payment, in cents; null = no cap
+  maxMonthlyVolume  BigInt?  @map("max_monthly_volume") // default monthly total, in cents; null = no cap
+  isActive          Boolean  @default(true) @map("is_active") // false = can't be given to new businesses
+  sort              Int      @default(0)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  merchants Merchant[]
+
+  @@map("tiers")
+}
+
+/// Fee rules
+/// What ImaraPay charges businesses per payment. No merchant = the default price for everyone.
+/// The most specific rule wins: this business + currency, this business, default + currency, default.
+model FeeRule {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  merchantId  String?  @map("merchant_id") @db.Uuid // null = default for every business
+  method      String // provider code, e.g. "evc_plus"
+  currency    String?  @db.Char(3) // null = every currency
+  percentBps  Int      @map("percent_bps") // 250 = 2.5%
+  fixedAmount BigInt   @default(0) @map("fixed_amount") // per payment, in cents
+  minFee      BigInt   @default(0) @map("min_fee") // smallest fee per payment
+  maxFee      BigInt?  @map("max_fee") // largest fee per payment; null = no cap
+  note        String? // why this price exists
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  merchant Merchant? @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  provider Provider  @relation(fields: [method], references: [code], onDelete: Cascade)
+
+  @@index([method, merchantId])
+  @@map("fee_rules")
+}
+
+/// Merchant limits
+/// Caps for one business in one currency, set by compliance. Payments past them are refused.
+model MerchantLimit {
+  merchantId        String   @map("merchant_id") @db.Uuid
+  currency          String   @db.Char(3)
+  maxPerTransaction BigInt?  @map("max_per_transaction") // largest single payment; null = no limit
+  maxDailyVolume    BigInt?  @map("max_daily_volume") // largest total per day
+  maxDailyCount     Int?     @map("max_daily_count") // most payments per day
+  note              String?
+  updatedBy         String?  @map("updated_by") @db.Uuid
+  updatedAt         DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  editor   User?    @relation(fields: [updatedBy], references: [id], onDelete: SetNull)
+
+  @@id([merchantId, currency])
+  @@map("merchant_limits")
+}
+
+// ───────────────────── Step 5: payments ─────────────────────
+
+/// Transaction status
+/// Where a payment is: created → pending (waiting for the customer) → succeeded / failed / expired.
+enum TransactionStatus {
+  created
+  pending // the customer has a prompt on their phone
+  succeeded
+  failed
+  expired // the customer didn't answer in time
+  refunded
+  partially_refunded
+
+  @@map("transaction_status")
+}
+
+/// Attempt action
+/// What we asked the provider to do.
+enum AttemptAction {
+  initiate // send the payment prompt
+  status_check // ask how it went
+  refund
+  callback // the gateway told us the result (webhook)
+
+  @@map("attempt_action")
+}
+
+/// Checkout status
+/// Where a hosted checkout page is.
+enum CheckoutStatus {
+  open // waiting for the customer to pay
+  paid
+  expired
+
+  @@map("checkout_status")
+}
+
+/// Checkout sessions
+/// One hosted payment page (like Stripe Checkout). The business creates it with the API, or as a
+/// payment link in the dashboard, and sends the customer to its URL. The customer picks a method there.
+model CheckoutSession {
+  id          String         @id // "cs_…", random: knowing it is what lets someone open the page
+  merchantId  String         @map("merchant_id") @db.Uuid
+  mode        Mode
+  source      String // "api" (created by the business's server) or "dashboard" (a payment link)
+  apiKeyId    String?        @map("api_key_id") @db.Uuid
+  createdBy   String?        @map("created_by") @db.Uuid // the merchant user, for dashboard links
+  amount      BigInt // in cents
+  currency    String         @db.Char(3)
+  description String? // shown on the page, e.g. "Order #1042"
+  product     Json? // optional, shown on the page: { name, description, image, quantity }
+  terms       String? // the business's own short terms, e.g. "Non-refundable"
+  termsUrl    String?        @map("terms_url") // a link to its full terms
+  // With either one, the customer must tick "I agree" to pay.
+  reference   String? // the business's own order id
+  methods     String[]       @default([]) // which gateways to offer; empty = every available one
+  successUrl  String?        @map("success_url") // where to send the customer after paying
+  cancelUrl   String?        @map("cancel_url") // where "Cancel" goes
+  metadata    Json           @default("{}")
+  billing     Json? // what the customer typed on the page: { name, email, address, city, country }
+  status      CheckoutStatus @default(open)
+  expiresAt   DateTime       @map("expires_at") @db.Timestamptz(6)
+  paidAt      DateTime?      @map("paid_at") @db.Timestamptz(6)
+  createdAt   DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  merchant     Merchant      @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  apiKey       ApiKey?       @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
+  transactions Transaction[] // every try to pay this page (a failed try can be followed by another)
+
+  @@index([merchantId, mode, createdAt(sort: Desc)])
+  @@map("checkout_sessions")
+}
+
+/// Customers
+/// People who paid a business. The phone is saved masked (to show), encrypted (to use) and hashed (to find).
+model Customer {
+  id          String   @id // "cus_…"
+  merchantId  String   @map("merchant_id") @db.Uuid
+  mode        Mode
+  name        String?
+  email       String?
+  phoneMasked String?  @map("phone_masked") // "+252 61 ••• 1234"
+  phoneEnc    String?  @map("phone_enc")
+  phoneHash   String?  @map("phone_hash") @db.Char(64)
+  metadata    Json     @default("{}")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  merchant     Merchant      @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  transactions Transaction[]
+
+  @@unique([merchantId, mode, phoneHash], where: raw("(phone_hash IS NOT NULL)"))
+  @@index([merchantId, mode, createdAt(sort: Desc)])
+  @@map("customers")
+}
+
+/// Transactions
+/// Every payment, with what it cost: fee (what the business pays us), provider cost (what the
+/// operator charges us) and net (what the business receives). These are fixed when it's created.
+model Transaction {
+  id                String            @id // "txn_…"
+  merchantId        String            @map("merchant_id") @db.Uuid
+  mode              Mode
+  source            String // "checkout", "api" or "dashboard"
+  integration       String? // the integration option it came through: "api", "hosted_checkout" or "payment_links"
+  apiKeyId          String?           @map("api_key_id") @db.Uuid
+  checkoutSessionId String?           @map("checkout_session_id")
+  customerId        String?           @map("customer_id")
+  amount            BigInt // in cents
+  currency          String            @db.Char(3)
+  method            String // provider code, e.g. "evc_plus"
+  status            TransactionStatus @default(created)
+  feeAmount         BigInt            @default(0) @map("fee_amount")
+  providerCost      BigInt            @default(0) @map("provider_cost")
+  netAmount         BigInt            @map("net_amount")
+  amountRefunded    BigInt            @default(0) @map("amount_refunded")
+  customerPhone     String?           @map("customer_phone") // masked
+  customerPhoneEnc  String?           @map("customer_phone_enc")
+  customerPhoneHash String?           @map("customer_phone_hash") @db.Char(64)
+  cardBrand         String?           @map("card_brand") // card payments: "Visa", "Mastercard"… (never the full number)
+  cardLast4         String?           @map("card_last4")
+  reference         String? // the business's own order id
+  description       String?
+  metadata          Json              @default("{}")
+  providerRef       String?           @map("provider_ref") // the operator's id for it
+  failureCode       String?           @map("failure_code") // e.g. "insufficient_funds"
+  failureMessage    String?           @map("failure_message")
+  riskFlags         String[]          @default([]) @map("risk_flags")
+  connector         String? // which connector handled it ("sandbox", "waafipay"…), fixed when it starts
+  expiresAt         DateTime          @map("expires_at") @db.Timestamptz(6) // the customer must answer by then
+  succeededAt       DateTime?         @map("succeeded_at") @db.Timestamptz(6)
+  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  merchant        Merchant             @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  apiKey          ApiKey?              @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
+  checkoutSession CheckoutSession?     @relation(fields: [checkoutSessionId], references: [id], onDelete: SetNull)
+  customer        Customer?            @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  provider        Provider             @relation(fields: [method], references: [code], onDelete: Restrict)
+  attempts        TransactionAttempt[]
+  reconItems      ReconItem[]
+  refunds         Refund[]
+
+  @@index([merchantId, mode, createdAt(sort: Desc)])
+  @@index([merchantId, reference])
+  @@index([checkoutSessionId])
+  @@index([customerId, createdAt(sort: Desc)])
+  @@index([method, createdAt(sort: Desc)])
+  @@index([expiresAt], map: "transactions_pending_idx", where: raw("(status = 'pending'::transaction_status)"))
+  @@index([connector, providerRef])
+  @@map("transactions")
+}
+
+/// Transaction attempts
+/// Each call we make to a provider for a payment, and what came back. Kept for support and disputes.
+model TransactionAttempt {
+  id            String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  transactionId String        @map("transaction_id")
+  provider      String
+  action        AttemptAction
+  request       Json          @default("{}")
+  response      Json          @default("{}")
+  outcome       String // "sent", "succeeded", "failed"…
+  durationMs    Int           @default(0) @map("duration_ms")
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  @@index([transactionId, createdAt])
+  @@map("transaction_attempts")
+}
+
+/// Idempotency keys
+/// Remembers API requests sent with an Idempotency-Key header, so a retry gets the same answer
+/// instead of creating (and charging) twice.
+model IdempotencyKey {
+  merchantId     String    @map("merchant_id") @db.Uuid
+  mode           Mode
+  key            String
+  methodPath     String    @map("method_path") // e.g. "POST /v1/checkout/sessions"
+  requestHash    String    @map("request_hash") @db.Char(64) // the same key with a different body is refused
+  responseStatus Int?      @map("response_status")
+  responseBody   Json?     @map("response_body")
+  lockedUntil    DateTime? @map("locked_until") @db.Timestamptz(6) // set while the first request is running
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt      DateTime  @default(dbgenerated("(now() + '24:00:00'::interval)")) @map("expires_at") @db.Timestamptz(6)
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+
+  @@id([merchantId, mode, key])
+  @@index([expiresAt])
+  @@map("idempotency_keys")
+}
+
+// ───────────────────── Reconciliation (manual) ─────────────────────
+
+/// Reconciliation status
+/// open → staff are ticking payments off; closed → every payment checked and signed off.
+enum ReconStatus {
+  open
+  closed
+
+  @@map("recon_status")
+}
+
+/// Reconciliation item state
+/// What staff found when they checked one payment against the operator's portal or statement.
+enum ReconItemState {
+  unchecked
+  confirmed // the operator shows it, same amount
+  missing // the operator has no record of it
+  amount_differs // the operator shows a different amount
+
+  @@map("recon_item_state")
+}
+
+/// Reconciliation runs
+/// One gateway, one day (UTC), one currency, one mode. Holds our successful payments for that day
+/// so staff can tick each off against the operator, plus the operator's own total for the day.
+model ReconRun {
+  id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  providerCode  String      @map("provider_code")
+  mode          Mode
+  day           DateTime    @db.Date // the UTC day being checked
+  currency      String      @db.Char(3)
+  operatorTotal BigInt?     @map("operator_total") // what the operator says it collected, in cents
+  operatorCount Int?        @map("operator_count") // how many payments the operator shows
+  status        ReconStatus @default(open)
+  note          String? // sign-off note
+  createdBy     String?     @map("created_by") @db.Uuid
+  closedBy      String?     @map("closed_by") @db.Uuid
+  closedAt      DateTime?   @map("closed_at") @db.Timestamptz(6)
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  provider Provider    @relation(fields: [providerCode], references: [code], onDelete: Restrict)
+  opener   User?       @relation("ReconOpenedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  closer   User?       @relation("ReconClosedBy", fields: [closedBy], references: [id], onDelete: SetNull)
+  items    ReconItem[]
+
+  @@unique([providerCode, mode, day, currency])
+  @@index([day(sort: Desc)])
+  @@map("recon_runs")
+}
+
+/// Reconciliation items
+/// One of our payments inside a run, and what staff found for it at the operator.
+model ReconItem {
+  id             String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  runId          String         @map("run_id") @db.Uuid
+  transactionId  String         @map("transaction_id")
+  state          ReconItemState @default(unchecked)
+  operatorAmount BigInt?        @map("operator_amount") // only when the amount differs, in cents
+  note           String?
+  checkedBy      String?        @map("checked_by") @db.Uuid
+  checkedAt      DateTime?      @map("checked_at") @db.Timestamptz(6)
+
+  run         ReconRun    @relation(fields: [runId], references: [id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  checker     User?       @relation(fields: [checkedBy], references: [id], onDelete: SetNull)
+
+  @@unique([runId, transactionId])
+  @@index([runId, state])
+  @@map("recon_items")
+}
+
+// ───────────────────── Website contact messages ─────────────────────
+
+/// Contact message status
+/// new → someone is handling it (in_progress) → replied and finished (done).
+enum ContactStatus {
+  new
+  in_progress
+  done
+
+  @@map("contact_status")
+}
+
+/// Contact messages
+/// What people send through the contact form on the website. Staff reply by email.
+model ContactMessage {
+  id         String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  firstName  String        @map("first_name")
+  lastName   String        @map("last_name")
+  email      String
+  company    String?
+  country    String?
+  volume     String? // expected monthly volume, as picked on the form
+  message    String
+  status     ContactStatus @default(new)
+  staffNote  String?       @map("staff_note") // only staff see this
+  assignedTo String?       @map("assigned_to") @db.Uuid
+  ip         String?
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  assignee User? @relation(fields: [assignedTo], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt(sort: Desc)])
+  @@map("contact_messages")
+}
+
+// ───────────────────── Gateway callbacks ─────────────────────
+
+/// Gateway events
+/// Every callback a gateway sent us (e.g. WaafiPay webhooks). The event id makes retries harmless:
+/// one we've already handled is answered 200 and not applied again.
+model GatewayEvent {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  connector     String // "waafipay"
+  eventId       String    @map("event_id") // the gateway's id for the event, same on every retry
+  eventType     String?   @map("event_type") // "authorization", "declined", "refund"…
+  transactionId String?   @map("transaction_id") // our payment it was about, if we found it
+  outcome       String // what we did: "applied", "ignored", "unknown_payment", "amount_mismatch"…
+  payload       Json
+  receivedAt    DateTime  @default(now()) @map("received_at") @db.Timestamptz(6)
+
+  @@unique([connector, eventId])
+  @@index([transactionId])
+  @@map("gateway_events")
+}
+
+// ───────────────────── System settings ─────────────────────
+
+/// One section of the system settings staff manage in Admin › Settings ("company", "email", "payments", "signups").
+/// Anything not saved yet uses the defaults in services/settings.service.js.
+model Setting {
+  key       String   @id
+  value     Json     @default("{}") // the email password is stored encrypted (passwordEnc)
+  updatedBy String?  @map("updated_by") // staff name
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("settings")
+}
+
+// ───────────────────── Webhooks (sent to businesses) ─────────────────────
+
+model WebhookEndpoint {
+  id          String   @id // "we_…"
+  merchantId  String   @map("merchant_id") @db.Uuid
+  mode        Mode
+  url         String
+  description String?
+  events      String[] @default(["*"]) // "*" = every event
+  secretEnc   String   @map("secret_enc") // the signing secret, encrypted
+  enabled     Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  merchant   Merchant          @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  deliveries WebhookDelivery[]
+
+  @@index([merchantId, mode], map: "webhook_endpoints_merchant_idx")
+  @@map("webhook_endpoints")
+}
+
+model WebhookDelivery {
+  id             String    @id // "wd_…"
+  endpointId     String    @map("endpoint_id")
+  eventId        String    @map("event_id") // "evt_…", the same on every retry
+  eventType      String    @map("event_type")
+  eventData      Json      @default("{}") @map("event_data")
+  status         String    @default("pending") // pending, succeeded, failed
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  lastStatusCode Int?      @map("last_status_code")
+  lastResponse   String?   @map("last_response")
+  lastError      String?   @map("last_error")
+  lastDurationMs Int?      @map("last_duration_ms")
+  deliveredAt    DateTime? @map("delivered_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  endpoint WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+
+  @@index([endpointId, createdAt(sort: Desc)], map: "webhook_deliveries_endpoint_idx")
+  @@map("webhook_deliveries")
+}
+
+// ───────────────────── Refunds and balance adjustments (staff, with a second approval) ─────────────────────
+
+model Refund {
+  id              String    @id // "re_…"
+  transactionId   String    @map("transaction_id")
+  merchantId      String    @map("merchant_id") @db.Uuid
+  mode            Mode
+  amount          BigInt
+  currency        String    @db.Char(3)
+  reason          String
+  status          String    @default("pending_approval") // pending_approval, succeeded, failed, rejected
+  manual          Boolean   @default(false) // the gateway has no refund API: staff sent the money back themselves
+  providerRef     String?   @map("provider_ref")
+  failureMessage  String?   @map("failure_message")
+  requestedBy     String?   @map("requested_by")
+  requestedByName String?   @map("requested_by_name")
+  approvedBy      String?   @map("approved_by")
+  approvedByName  String?   @map("approved_by_name")
+  decidedAt       DateTime? @map("decided_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  merchant    Merchant    @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+
+  @@index([transactionId], map: "refunds_transaction_idx")
+  @@index([status, createdAt], map: "refunds_status_idx")
+  @@map("refunds")
+}
+
+model BalanceAdjustment {
+  id              String    @id // "adj_…"
+  merchantId      String    @map("merchant_id") @db.Uuid
+  mode            Mode
+  currency        String    @db.Char(3)
+  amount          BigInt // + adds to the balance, - takes away
+  reason          String
+  status          String    @default("pending_approval") // pending_approval, applied, rejected
+  requestedBy     String?   @map("requested_by")
+  requestedByName String?   @map("requested_by_name")
+  approvedBy      String?   @map("approved_by")
+  approvedByName  String?   @map("approved_by_name")
+  decidedAt       DateTime? @map("decided_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  merchant Merchant @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+
+  @@index([merchantId, mode, createdAt(sort: Desc)], map: "balance_adjustments_merchant_idx")
+  @@index([status, createdAt], map: "balance_adjustments_status_idx")
+  @@map("balance_adjustments")
+}
+
+// ───────────────────── Blocklist ─────────────────────
+
+model BlockedValue {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  kind          String // phone, email, ip
+  valueHash     String   @map("value_hash") @db.Char(64) // sha256 of the cleaned value
+  label         String // what staff see: a masked phone, the email, the IP
+  note          String?
+  createdByName String?  @map("created_by_name")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([kind, valueHash])
+  @@map("blocklist")
+}

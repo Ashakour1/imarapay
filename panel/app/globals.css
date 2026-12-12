@@ -1,0 +1,49 @@
+@import "tailwindcss";
+
+/* Same brand tokens as the marketing site (client/app/globals.css). */
+@theme inline {
+  --font-sans: var(--font-poppins), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
+
+  --color-brand-50: #f1fbf5;
+  --color-brand-100: #dcf6e7;
+  --color-brand-200: #b6ecce;
+  --color-brand-300: #7ddba8;
+  --color-brand-400: #3cc67a;
+  --color-brand-500: #14a858;
+  --color-brand-600: #12964e;
+  --color-brand-700: #0e7a40;
+  --color-brand-800: #0c6234;
+  --color-brand-900: #0a4c28;
+
+  /* Navy: primary for the merchant dashboard; green stays the accent. */
+  --color-navy-50: #eef2fa;
+  --color-navy-100: #dce4f4;
+  --color-navy-200: #b9c8e8;
+  --color-navy-300: #8aa3d4;
+  --color-navy-400: #5b7cbd;
+  --color-navy-500: #3a5ba3;
+  --color-navy-600: #284689;
+  --color-navy-700: #1e3770;
+  --color-navy-800: #162a57;
+  --color-navy-900: #0f1e40;
+  --color-navy-950: #0a142c;
+
+  --color-ink-50: #f6f8fb;
+  --color-ink-100: #eaeff5;
+  --color-ink-200: #d3dce8;
+  --color-ink-300: #aebccf;
+  --color-ink-400: #8195b2;
+  --color-ink-500: #607498;
+  --color-ink-600: #4a5b7c;
+  --color-ink-700: #3d4a64;
+  --color-ink-800: #2e394d;
+  --color-ink-900: #1c2233;
+  --color-ink-950: #0f1322;
+}
+
+body {
+  background: var(--color-ink-50);
+  color: var(--color-ink-900);
+  font-family: var(--font-sans);
+}

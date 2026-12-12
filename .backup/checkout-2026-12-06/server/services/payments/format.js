@@ -1,0 +1,50 @@
+// What the API and the dashboards show for a payment or a checkout page.
+
+export const checkoutUrl = (id) => `${process.env.CHECKOUT_URL || process.env.PANEL_ORIGIN || "http://localhost:3000"}/c/${id}`;
+
+export const toTransaction = (t, { internal = false } = {}) => ({
+  id: t.id,
+  object: "transaction",
+  mode: t.mode,
+  source: t.source,
+  amount: Number(t.amount),
+  currency: t.currency,
+  method: t.method,
+  status: t.status,
+  fee: Number(t.feeAmount),
+  net: Number(t.netAmount),
+  amountRefunded: Number(t.amountRefunded),
+  customer: { id: t.customerId, phone: t.customerPhone },
+  checkoutSessionId: t.checkoutSessionId,
+  reference: t.reference,
+  description: t.description,
+  metadata: t.metadata ?? {},
+  failure: t.failureCode ? { code: t.failureCode, message: t.failureMessage } : null,
+  providerReference: t.providerRef,
+  riskFlags: t.riskFlags ?? [],
+  createdAt: t.createdAt,
+  succeededAt: t.succeededAt,
+  expiresAt: t.expiresAt,
+  ...(internal ? { internal: { providerCost: Number(t.providerCost), profit: Number(t.feeAmount) - Number(t.providerCost) } } : {}),
+});
+
+export const toSession = (s, paidTransactionId = null) => ({
+  id: s.id,
+  object: "checkout_session",
+  url: checkoutUrl(s.id),
+  mode: s.mode,
+  source: s.source,
+  status: s.status,
+  amount: Number(s.amount),
+  currency: s.currency,
+  description: s.description,
+  reference: s.reference,
+  methods: s.methods,
+  successUrl: s.successUrl,
+  cancelUrl: s.cancelUrl,
+  metadata: s.metadata ?? {},
+  transactionId: paidTransactionId,
+  expiresAt: s.expiresAt,
+  paidAt: s.paidAt,
+  createdAt: s.createdAt,
+});
